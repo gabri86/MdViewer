@@ -145,7 +145,7 @@ public static class PrintHtml
 <meta name="referrer" content="no-referrer">
 <title>{{title}}</title>
 <style>
-@page { size: A4; margin: 18mm 16mm; }
+@page { size: A4; margin: 18mm 16mm; background: #fff; }
 * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 html { background: #fff; }
 body { margin: 0; color: #1f1f1f; font: 11pt/1.5 "Segoe UI", Ubuntu, Cantarell, "Helvetica Neue", sans-serif; overflow-wrap: anywhere; }

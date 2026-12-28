@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Platform;
 using Markdig;
 
@@ -19,6 +20,8 @@ public static class PdfExporter
         var page = Path.Combine(MermaidService.ExtractScript(), $"print-{Guid.NewGuid():N}.html");
         var view = new NativeWebView
         {
+            // Sin esto toma el fondo del tema de la app y, en modo oscuro, los márgenes del PDF salen oscuros.
+            Background = Brushes.White,
             Width = 2,
             Height = 2,
             HorizontalAlignment = HorizontalAlignment.Right,
