@@ -53,6 +53,9 @@ public partial class MainWindow : Window
     List<(Avalonia.Controls.SelectableTextBlock Block, int Start, int Length)> _matches = new();
     int _matchIndex = -1;
 
+    /// <summary>True mientras el documento recién abierto todavía no se ubicó en su posición de lectura.</summary>
+    internal bool IsLoading => _loading;
+
     public MainWindow() : this(null) { }
 
     public MainWindow(string? startupFile)
