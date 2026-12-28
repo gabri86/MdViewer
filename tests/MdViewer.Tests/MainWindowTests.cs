@@ -32,7 +32,7 @@ public class MainWindowTests
     {
         var w = new MainWindow(file);
         w.Show();
-        await Until(() => w.Title!.Contains(Path.GetFileName(file)), "abrir el archivo");
+        await Until(() => w.Title!.Contains(Path.GetFileName(file)) && !w.IsLoading, "abrir el archivo");
         return w;
     }
 
@@ -59,7 +59,6 @@ public class MainWindowTests
         using var dir = new TempDir();
         var file = dir.Write("a.md", "# Antes");
         var w = await Open(file);
-        await Task.Delay(100);
         File.WriteAllText(file, "# Después");
         dir.Write("nuevo.md");
         await Until(() => Shown(w).Contains("Después"), "recargar");
@@ -73,7 +72,6 @@ public class MainWindowTests
         using var dir = new TempDir();
         var file = dir.Write("a.md", "original");
         var w = await Open(file);
-        await Task.Delay(100);
         Click(w, "EditButton");
         Dispatcher.UIThread.RunJobs();
         Find<TextEditor>(w, "Editor").Text = "mío";
@@ -109,7 +107,6 @@ public class MainWindowTests
         var images = Enumerable.Range(1, 20).Select(i => $"![img](https://example.test/{Guid.NewGuid()}.png)");
         var texts = Enumerable.Range(1, 200).Select(i => "Párrafo " + i);
         var w = await Open(dir.Write("a.md", string.Join("\n\n", images.Concat(texts))));
-        await Task.Delay(100);
         var scroll = Find<ScrollViewer>(w, "Scroll");
         scroll.Offset = new Avalonia.Vector(0, 2000);
         w.UpdateLayout();
@@ -133,14 +130,12 @@ public class MainWindowTests
         var body = string.Join("\n\n", Enumerable.Range(1, 200).Select(i => "Párrafo " + i));
         var file = dir.Write("a.md", body);
         var w = await Open(file);
-        await Task.Delay(100);
         var scroll = Find<ScrollViewer>(w, "Scroll");
         Assert.Equal(0, scroll.Offset.Y);
         scroll.Offset = new Avalonia.Vector(0, 1000);
         Dispatcher.UIThread.RunJobs();
         File.WriteAllText(file, body + "\n\nFinal agregado");
-        await Until(() => Shown(w).Contains("Final agregado"), "recargar");
-        await Task.Delay(100);
+        await Until(() => Shown(w).Contains("Final agregado") && !w.IsLoading, "recargar");
         Assert.Equal(1000, scroll.Offset.Y, 1.0);
         w.Close();
     }
