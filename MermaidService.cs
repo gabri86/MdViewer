@@ -113,8 +113,9 @@ public sealed class MermaidService
 
     static string Key(string code, bool dark) => (dark ? "d:" : "l:") + code;
 
-    // Extrae mermaid.js y la página a disco: NavigateToString tiene un límite de 2 MB y mermaid pesa ~3,5 MB.
-    static string Prepare()
+    // Extrae mermaid.js a disco: NavigateToString tiene un límite de 2 MB y mermaid pesa ~3,5 MB.
+    // Devuelve la carpeta donde quedó.
+    internal static string ExtractScript()
     {
         var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MdViewer", "mermaid");
         Directory.CreateDirectory(dir);
@@ -129,22 +130,35 @@ public sealed class MermaidService
             }
         }
 
-        var page = Path.Combine(dir, "render.html");
+        return dir;
+    }
+
+    static string Prepare()
+    {
+        var page = Path.Combine(ExtractScript(), "render.html");
         File.WriteAllText(page, PageHtml);
         return page;
     }
 
+    // La política de seguridad impide toda conexión: los diagramas se dibujan solo con lo que hay en el equipo.
+    // El contenedor #measure da un ancho real a los diagramas que lo necesitan (p. ej. Gantt), porque el WebView mide 2 px.
     const string PageHtml = """
 <!doctype html>
-<html><head><meta charset="utf-8"></head><body>
-<script src="mermaid.min.js"></script>
-<script>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-mdviewer'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+<style>#measure { position: absolute; left: 0; top: 0; width: 900px; }</style>
+</head><body><div id="measure"></div>
+<script nonce="mdviewer" src="mermaid.min.js"></script>
+<script nonce="mdviewer">
+let blocked = false;
+document.addEventListener('securitypolicyviolation', () => blocked = true);
 function send(o) { invokeCSharpAction(JSON.stringify(o)); }
 async function renderMermaid(id, code, theme, scale) {
+  blocked = false;
   try {
     mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: theme,
       htmlLabels: false, flowchart: { htmlLabels: false } });
-    const r = await mermaid.render('m' + id, code);
+    const r = await mermaid.render('m' + id, code, document.getElementById('measure'));
     const svg = new DOMParser().parseFromString(r.svg, 'image/svg+xml').documentElement;
     const vb = (svg.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);
     const w = Math.ceil(vb.length === 4 ? vb[2] : parseFloat(svg.getAttribute('width')));
@@ -164,7 +178,8 @@ async function renderMermaid(id, code, theme, scale) {
     img.onerror = () => send({ id: id, ok: false, error: 'No se pudo rasterizar el diagrama.' });
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
   } catch (e) {
-    send({ id: id, ok: false, error: String((e && e.message) || e) });
+    await new Promise(r => setTimeout(r, 50));
+    send({ id: id, ok: false, error: blocked ? 'El diagrama usa una imagen externa y MdViewer no accede a la red para dibujar diagramas.' : String((e && e.message) || e) });
   }
 }
 </script></body></html>

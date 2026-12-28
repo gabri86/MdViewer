@@ -9,13 +9,16 @@ Visor de escritorio de archivos Markdown (`.md`) con estética de Visual Studio 
 - **Proyectos:** cada carpeta que agregás se guarda como un "proyecto".
 - **Retoma la lectura:** por proyecto recuerda el archivo abierto y la línea/posición donde quedaste.
 - **Navegación:** árbol de archivos lateral, enlaces relativos entre `.md` (incluidos anclas `#título`) e historial atrás/adelante.
+- **Sincronizado con el disco:** si otro programa agrega, quita o modifica archivos, el árbol y el documento se actualizan solos. Si estabas editando, avisa antes de sobrescribir cambios ajenos.
+- **Abrir con…:** se puede abrir un `.md` suelto desde el Explorador de Windows; su carpeta se muestra sin guardarse como proyecto.
 - **Enlaces externos:** `http`, `https` y `mailto` se abren en el navegador o programa del sistema.
 - **Búsqueda en el documento** (`Ctrl+F`).
 - **Modo edición** con vista previa en vivo lado a lado, barra de formato (negrita, cursiva, tachado, títulos, listas, tareas, citas, código, enlaces, imágenes, tablas y línea horizontal), resaltado de sintaxis Markdown y aviso si hay cambios sin guardar.
 - **Resaltado de sintaxis** en bloques de código.
-- **Diagramas Mermaid:** los bloques ```` ```mermaid ```` se dibujan como imagen (flowchart, secuencia, clases, estado, ER, Gantt, etc.), siguen el tema claro/oscuro y funcionan sin internet. Si un diagrama tiene errores, se muestra el mensaje y el código. Usa [Mermaid](https://mermaid.js.org/) (MIT) dentro de un WebView oculto: en Windows requiere WebView2 Runtime (viene con Windows 10/11).
+- **Diagramas Mermaid:** los bloques ```` ```mermaid ```` se dibujan como imagen (flowchart, secuencia, clases, estado, ER, Gantt, etc.), siguen el tema claro/oscuro y se generan en tu equipo, sin servicios externos ni acceso a la red (por eso no se admiten imágenes por URL dentro de un diagrama). Si un diagrama tiene errores, se muestra el mensaje y el código. Usa [Mermaid](https://mermaid.js.org/) (MIT) dentro de un WebView oculto: en Windows requiere WebView2 Runtime (viene con Windows 10/11).
+- **Exportar a PDF** en tamaño A4, con texto seleccionable, enlaces, índice de títulos y diagramas vectoriales. Siempre usa el tema claro. Los enlaces a otros archivos quedan como texto. También requiere WebView2 Runtime.
 - **Tema claro y oscuro** inspirados en VS Code (Light+ y Dark+).
-- Tablas, citas, listas, tareas, imágenes locales, negrita, cursiva y tachado.
+- Tablas, citas, listas, tareas, imágenes locales y remotas (`http`/`https`, excepto SVG), negrita, cursiva y tachado.
 
 ## Descarga
 
@@ -46,10 +49,13 @@ Ambos incluyen el runtime de .NET: **no necesitás instalar nada más**. Los has
 | `Esc` | Cerrar la búsqueda |
 | `Alt+←` / `Alt+→` | Atrás / adelante |
 | `Ctrl+E` | Alternar entre vista y edición |
+| `Ctrl+Shift+E` | Exportar a PDF |
 | `Ctrl+S` | Guardar (en edición) |
 | `Ctrl+Shift+B` | Mostrar/ocultar la barra lateral (☰) |
 | `Ctrl+Shift+P` | Mostrar/ocultar la vista previa en edición (editor a pantalla completa) |
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+K` | Negrita / cursiva / enlace (en edición) |
+
+> Al abrir un documento con imágenes remotas, se descargan desde el servidor que las aloja.
 
 ## Datos guardados
 
@@ -69,6 +75,12 @@ Requisitos: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 git clone https://github.com/gabri86/MdViewer.git
 cd MdViewer
 dotnet run
+```
+
+Ejecutar los tests:
+
+```powershell
+dotnet test tests/MdViewer.Tests
 ```
 
 Generar el ejecutable portable autocontenido:

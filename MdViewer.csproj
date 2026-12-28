@@ -10,8 +10,10 @@
     <Version>1.0.0</Version>
     <Product>MdViewer</Product>
     <Authors>gabri86</Authors>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests\**;publish\**;dist\**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="MdViewer.Tests" />
     <AvaloniaResource Include="Assets\app.ico" />
     <AvaloniaResource Include="Assets\mermaid.min.js" />
     <PackageReference Include="Avalonia" Version="11.3.23" />

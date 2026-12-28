@@ -14,6 +14,21 @@ using Markdig.Syntax.Inlines;
 
 namespace MdViewer;
 
+/// <summary>Genera los identificadores de los títulos (#título), numerando los repetidos.</summary>
+sealed class SlugCounter
+{
+    readonly Dictionary<string, int> _count = new();
+
+    public string? Next(HeadingBlock heading)
+    {
+        var slug = MarkdownRenderer.Slugify(MarkdownRenderer.PlainText(heading.Inline));
+        if (slug.Length == 0) return null;
+        var n = _count.GetValueOrDefault(slug);
+        _count[slug] = n + 1;
+        return n == 0 ? slug : $"{slug}-{n}";
+    }
+}
+
 public class MarkdownRenderer
 {
     sealed record LinkSpan(int Start, int End, string Url);
@@ -29,7 +44,8 @@ public class MarkdownRenderer
     readonly string _baseDir;
     readonly bool _dark;
     readonly Action<string> _onLink;
-    readonly Dictionary<string, int> _slugCount = new();
+    readonly Action<Action> _keepPosition;
+    readonly SlugCounter _slugs = new();
 
     public List<(int Line, Control Control)> Anchors { get; } = new();
     public List<(SelectableTextBlock Block, string Text)> Texts { get; } = new();
@@ -39,8 +55,12 @@ public class MarkdownRenderer
     IBrush CodeBg => new SolidColorBrush(_dark ? Color.FromArgb(102, 10, 10, 10) : Color.FromArgb(102, 220, 220, 220));
     IBrush Muted => new SolidColorBrush(_dark ? Color.FromArgb(160, 0, 122, 204) : Color.FromArgb(160, 0, 122, 204));
 
-    public MarkdownRenderer(string baseDir, bool dark, Action<string> onLink)
+    /// <param name="keepPosition">
+    /// Ejecuta un cambio tardío de contenido (diagrama o imagen que terminó de cargar) sin mover lo que se está leyendo.
+    /// </param>
+    public MarkdownRenderer(string baseDir, bool dark, Action<string> onLink, Action<Action>? keepPosition = null)
     {
+        _keepPosition = keepPosition ?? (change => change());
         _baseDir = baseDir;
         _dark = dark;
         _onLink = onLink;
@@ -73,13 +93,7 @@ public class MarkdownRenderer
                 var size = h.Level switch { 1 => 28, 2 => 22, 3 => 18, 4 => 16, _ => 14 };
                 var tb = CreateText(h.Inline, size, FontWeight.Bold);
                 if (h.Level <= 2) tb.Margin = new Thickness(0, 8, 0, 0);
-                var slug = Slugify(PlainText(h.Inline));
-                if (slug.Length > 0)
-                {
-                    var n = _slugCount.GetValueOrDefault(slug);
-                    _slugCount[slug] = n + 1;
-                    Headings.TryAdd(n == 0 ? slug : $"{slug}-{n}", tb);
-                }
+                if (_slugs.Next(h) is { } slug) Headings.TryAdd(slug, tb);
                 return tb;
             }
             case ParagraphBlock p:
@@ -100,8 +114,7 @@ public class MarkdownRenderer
                 return RenderList(l);
             case Table t:
                 return RenderTable(t);
-            case FencedCodeBlock fc when MermaidService.Instance != null
-                && fc.Info?.Split(' ')[0].Equals("mermaid", StringComparison.OrdinalIgnoreCase) == true:
+            case FencedCodeBlock fc when MermaidService.Instance != null && IsMermaid(fc):
                 return RenderMermaid(CodeText(fc));
             case FencedCodeBlock fc:
                 return RenderCode(CodeText(fc), fc.Info);
@@ -120,7 +133,10 @@ public class MarkdownRenderer
         }
     }
 
-    static string CodeText(LeafBlock b) =>
+    internal static bool IsMermaid(CodeBlock block) =>
+        block is FencedCodeBlock { Info: { } info } && info.Split(' ')[0].Equals("mermaid", StringComparison.OrdinalIgnoreCase);
+
+    internal static string CodeText(LeafBlock b) =>
         string.Join("\n", b.Lines.Lines.Take(b.Lines.Count).Select(l => l.ToString()));
 
     Control RenderList(ListBlock list)
@@ -191,8 +207,8 @@ public class MarkdownRenderer
         Control Picture(MermaidService.MermaidImage img) => new Image
         {
             Source = img.Bitmap,
-            Width = img.Width,
-            Height = img.Height,
+            MaxWidth = img.Width,
+            MaxHeight = img.Height,
             Stretch = Stretch.Uniform
         };
 
@@ -209,7 +225,7 @@ public class MarkdownRenderer
         async Task RenderAsync()
         {
             var (img, error) = await service.RenderAsync(code, _dark);
-            if (img != null) { host.Child = Picture(img); return; }
+            if (img != null) { _keepPosition(() => host.Child = Picture(img)); return; }
 
             var panel = new StackPanel { Spacing = 6 };
             panel.Children.Add(new TextBlock
@@ -220,8 +236,11 @@ public class MarkdownRenderer
                 FontSize = 12
             });
             panel.Children.Add(RenderCode(code, null));
-            host.HorizontalAlignment = HorizontalAlignment.Stretch;
-            host.Child = panel;
+            _keepPosition(() =>
+            {
+                host.HorizontalAlignment = HorizontalAlignment.Stretch;
+                host.Child = panel;
+            });
         }
     }
 
@@ -349,6 +368,14 @@ public class MarkdownRenderer
         var alt = PlainText(link);
         Bitmap? bmp = null;
         var url = link.Url ?? "";
+        if (RemoteImages.IsRemote(url))
+        {
+            var host = new Border { Child = new TextBlock { Text = AltText(alt), Foreground = Muted } };
+            target.Add(new InlineUIContainer(host));
+            ctx.Text.Append('\uFFFC');
+            _ = LoadRemoteAsync(host, url);
+            return;
+        }
         if (!url.Contains("://"))
         {
             try
@@ -361,25 +388,40 @@ public class MarkdownRenderer
 
         if (bmp != null)
         {
-            target.Add(new InlineUIContainer(new Image
-            {
-                Source = bmp,
-                Stretch = Stretch.Uniform,
-                StretchDirection = StretchDirection.DownOnly,
-                MaxWidth = 800,
-                MaxHeight = 600
-            }));
+            target.Add(new InlineUIContainer(Picture(bmp)));
             ctx.Text.Append('\uFFFC');
         }
         else
         {
-            var text = $"[{(alt.Length > 0 ? alt : "imagen")}]";
+            var text = AltText(alt);
             target.Add(new Run(text) { Foreground = Muted });
             ctx.Text.Append(text);
         }
     }
 
-    static string PlainText(ContainerInline? c)
+    async Task LoadRemoteAsync(Border host, string url)
+    {
+        var task = RemoteImages.GetAsync(url);
+        if (task.IsCompleted)
+        {
+            if (task.Result != null) host.Child = Picture(task.Result);
+            return;
+        }
+        if (await task is { } bmp) _keepPosition(() => host.Child = Picture(bmp));
+    }
+
+    internal static string AltText(string alt) => $"[{(alt.Length > 0 ? alt : "imagen")}]";
+
+    static Image Picture(Bitmap bmp) => new()
+    {
+        Source = bmp,
+        Stretch = Stretch.Uniform,
+        StretchDirection = StretchDirection.DownOnly,
+        MaxWidth = 800,
+        MaxHeight = 600
+    };
+
+    internal static string PlainText(ContainerInline? c)
     {
         if (c == null) return "";
         var sb = new StringBuilder();
