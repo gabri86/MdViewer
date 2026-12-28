@@ -5,7 +5,7 @@
         Title="MdViewer" Icon="avares://MdViewer/Assets/app.ico" Width="1200" Height="800" MinWidth="600" MinHeight="400">
   <Grid Name="Root" RowDefinitions="Auto,*,Auto">
     <Border Grid.Row="0" Background="{DynamicResource BarBg}" Padding="8,6">
-      <StackPanel Orientation="Horizontal" Spacing="6">
+      <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6">
         <Button Name="TreeToggle" Content="☰" ToolTip.Tip="Mostrar/ocultar barra lateral (Ctrl+Shift+B)" />
         <Button Name="BackButton" Content="◀" ToolTip.Tip="Atrás (Alt+←)" />
         <Button Name="ForwardButton" Content="▶" ToolTip.Tip="Adelante (Alt+→)" />
@@ -16,8 +16,9 @@
         <Button Name="SaveButton" Content="💾 Guardar" ToolTip.Tip="Guardar (Ctrl+S)" IsVisible="False" IsEnabled="False" />
         <Button Name="PreviewToggle" Content="🗗 Vista previa" ToolTip.Tip="Mostrar/ocultar vista previa (Ctrl+Shift+P)" IsVisible="False" />
         <Button Name="SearchButton" Content="🔍 Buscar" ToolTip.Tip="Ctrl+F" />
+        <Button Name="PdfButton" Content="🖨 PDF" ToolTip.Tip="Exportar a PDF (Ctrl+Shift+E)" IsEnabled="False" />
         <Button Name="ThemeButton" Content="🌓 Tema" />
-      </StackPanel>
+      </WrapPanel>
     </Border>
 
     <Grid Grid.Row="1" Name="MainGrid" ColumnDefinitions="260,3,*">

@@ -22,11 +22,14 @@ public partial class MainWindow : Window
     readonly AppState _state = StateStore.Load();
     readonly ObservableCollection<Project> _projects;
     readonly Dictionary<string, TreeViewItem> _treeItems = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, TreeViewItem> _folderItems = new(StringComparer.OrdinalIgnoreCase);
     readonly List<HistoryEntry> _history = new();
     readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
 
     int _historyIndex = -1;
     Project? _project;
+    ProjectWatcher? _watcher;
+    List<string> _treeFiles = new();
     string? _currentFile;
     MarkdownRenderer? _renderer;
     bool _loading;
@@ -40,6 +43,8 @@ public partial class MainWindow : Window
     bool _dirty;
     bool _settingText;
     bool _textStale;
+    bool _externalChange;
+    bool _exporting;
     string _sourceText = "";
     Encoding _encoding = new UTF8Encoding(false);
     readonly MarkdownColorizer _colorizer = new();
@@ -48,7 +53,9 @@ public partial class MainWindow : Window
     List<(Avalonia.Controls.SelectableTextBlock Block, int Start, int Length)> _matches = new();
     int _matchIndex = -1;
 
-    public MainWindow()
+    public MainWindow() : this(null) { }
+
+    public MainWindow(string? startupFile)
     {
         InitializeComponent();
         _projects = new ObservableCollection<Project>(_state.Projects.Where(p => Directory.Exists(p.Path)));
@@ -68,7 +75,7 @@ public partial class MainWindow : Window
             _previewTimer.Start();
         };
         EditButton.Click += (_, _) => ToggleEdit();
-        SaveButton.Click += (_, _) => SaveFile();
+        SaveButton.Click += async (_, _) => await SaveFileAsync();
         _previewTimer.Tick += (_, _) =>
         {
             _previewTimer.Stop();
@@ -92,6 +99,7 @@ public partial class MainWindow : Window
         NextMatch.Click += (_, _) => StepMatch(1);
         PrevMatch.Click += (_, _) => StepMatch(-1);
         SearchBox.TextChanged += (_, _) => RunSearch();
+        PdfButton.Click += async (_, _) => await ExportPdfAsync();
         ThemeButton.Click += (_, _) => ToggleTheme();
         ProjectCombo.SelectionChanged += (_, _) =>
         {
@@ -125,8 +133,11 @@ public partial class MainWindow : Window
             if (_showTree) _state.TreeWidth = MainGrid.ColumnDefinitions[0].ActualWidth;
             SavePosition();
         };
+        Closed += (_, _) => _watcher?.Dispose();
+        Activated += (_, _) => CheckCurrentFile();
         Opened += (_, _) =>
         {
+            if (startupFile != null && OpenStartupFile(startupFile)) return;
             var last = _projects.FirstOrDefault(p => string.Equals(p.Path, _state.LastProjectPath, StringComparison.OrdinalIgnoreCase))
                        ?? _projects.FirstOrDefault();
             if (last != null) ProjectCombo.SelectedItem = last;
@@ -148,6 +159,17 @@ public partial class MainWindow : Window
         if (path == null) return;
 
         var project = _projects.FirstOrDefault(p => string.Equals(p.Path, path, StringComparison.OrdinalIgnoreCase));
+        if (project is { Temporary: true })
+        {
+            // Era la carpeta de un archivo suelto: pasa a ser un proyecto guardado.
+            project.Temporary = false;
+            PersistProjects();
+            if (ReferenceEquals(project, _project))
+            {
+                RefreshTree();
+                WatchProject(project);
+            }
+        }
         if (project == null)
         {
             project = new Project { Name = System.IO.Path.GetFileName(path.TrimEnd('\\', '/')), Path = path };
@@ -156,6 +178,36 @@ public partial class MainWindow : Window
             PersistProjects();
         }
         ProjectCombo.SelectedItem = project;
+    }
+
+    bool OpenStartupFile(string path)
+    {
+        try { path = System.IO.Path.GetFullPath(path); }
+        catch { return false; }
+        if (!FileNode.IsMarkdown(path) || !File.Exists(path)) return false;
+
+        var project = _projects.Where(p => IsInside(p.Path, path)).MaxBy(p => p.Path.Length);
+        if (project == null)
+        {
+            var dir = System.IO.Path.GetDirectoryName(path)!;
+            var name = System.IO.Path.GetFileName(dir);
+            project = new Project { Name = name.Length > 0 ? name : dir, Path = dir, Temporary = true };
+            _projects.Add(project);
+        }
+        if (!SamePath(project.LastFile, path))
+        {
+            project.LastFile = path;
+            project.LastLine = 0;
+            project.LastDelta = 0;
+        }
+        ProjectCombo.SelectedItem = project;
+        return true;
+    }
+
+    static bool IsInside(string dir, string path)
+    {
+        var rel = System.IO.Path.GetRelativePath(dir, path);
+        return !System.IO.Path.IsPathRooted(rel) && rel.Split('\\', '/')[0] != "..";
     }
 
     void RemoveProject()
@@ -167,22 +219,34 @@ public partial class MainWindow : Window
         var removed = _project;
         _project = null;
         _currentFile = null;
+        _renderer = null;
+        _watcher?.Dispose();
+        _watcher = null;
         _projects.Remove(removed);
         Host.Child = null;
+        Status.Text = "";
         Tree.Items.Clear();
         _treeItems.Clear();
+        _folderItems.Clear();
+        _treeFiles.Clear();
         _history.Clear();
         _historyIndex = -1;
         UpdateNavButtons();
         PersistProjects();
         Title = "MdViewer";
+        UpdatePdfButton();
     }
 
     void PersistProjects()
     {
-        _state.Projects = _projects.ToList();
-        _state.LastProjectPath = _project?.Path;
+        StoreProjects();
         StateStore.Save(_state);
+    }
+
+    void StoreProjects()
+    {
+        _state.Projects = _projects.Where(p => !p.Temporary).ToList();
+        if (_project is not { Temporary: true }) _state.LastProjectPath = _project?.Path;
     }
 
     void OpenProject(Project project)
@@ -190,49 +254,81 @@ public partial class MainWindow : Window
         if (!Guard(() => OpenProject(project))) return;
         SavePosition();
         _project = project;
-        _state.LastProjectPath = project.Path;
+        StoreProjects();
         _history.Clear();
         _historyIndex = -1;
         _currentFile = null;
 
-        BuildTree(project);
+        var root = FileNode.Build(project.Path, !project.Temporary);
+        FillTree(root);
+        WatchProject(project);
 
-        var file = project.LastFile != null && File.Exists(project.LastFile) ? project.LastFile : FirstFile(project.Path);
+        var file = project.LastFile != null && File.Exists(project.LastFile) ? project.LastFile : root.DefaultFile();
         if (file == null)
         {
             _editing = false;
             ApplyEditLayout();
             Host.Child = null;
+            _renderer = null;
+            Title = $"{project.Name} — MdViewer";
             Status.Text = "La carpeta no contiene archivos .md";
             UpdateNavButtons();
+            UpdatePdfButton();
             StateStore.Save(_state);
             return;
         }
         OpenFile(file, project.LastFile == file ? project.LastLine : 0, project.LastFile == file ? project.LastDelta : 0, null, true);
     }
 
-    static string? FirstFile(string dir)
-    {
-        var readme = Directory.EnumerateFiles(dir, "README.md").FirstOrDefault();
-        if (readme != null) return readme;
-        return Directory.EnumerateFiles(dir, "*.md", SearchOption.AllDirectories)
-            .Where(f => !f.Split('\\', '/').Any(s => s.StartsWith('.') || s is "node_modules"))
-            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
-    }
-
-    void BuildTree(Project project)
+    void FillTree(FileNode root)
     {
         _treeItems.Clear();
+        _folderItems.Clear();
         Tree.Items.Clear();
-        var root = FileNode.Build(project.Path);
-        if (root == null) return;
+        _treeFiles = root.Files().ToList();
         foreach (var child in root.Children) Tree.Items.Add(ToItem(child));
+    }
+
+    void WatchProject(Project project)
+    {
+        _watcher?.Dispose();
+        _watcher = null;
+        try
+        {
+            _watcher = new ProjectWatcher(project.Path, !project.Temporary);
+            _watcher.Changed += () =>
+            {
+                RefreshTree();
+                CheckCurrentFile();
+            };
+        }
+        catch { } // Sin vigilancia (p. ej. algunas unidades de red) la app sigue funcionando.
+    }
+
+    void RefreshTree()
+    {
+        if (_project == null) return;
+        var root = FileNode.Build(_project.Path, !_project.Temporary);
+        if (root.Files().SequenceEqual(_treeFiles)) return;
+
+        var expanded = _folderItems.Where(p => p.Value.IsExpanded).Select(p => p.Key).ToList();
+        _suppressTree = true;
+        try
+        {
+            FillTree(root);
+            foreach (var path in expanded)
+                if (_folderItems.TryGetValue(path, out var folder)) folder.IsExpanded = true;
+            if (_currentFile != null && _treeItems.TryGetValue(_currentFile, out var item)) Tree.SelectedItem = item;
+        }
+        finally { _suppressTree = false; }
+
+        if (_currentFile == null && root.DefaultFile() is { } first) OpenFile(first, 0, 0, null, true);
     }
 
     TreeViewItem ToItem(FileNode node)
     {
         var item = new TreeViewItem { Header = (node.IsFile ? "📄 " : "📁 ") + node.Name, Tag = node.IsFile ? node.FullPath : null };
-        if (node.IsFile) _treeItems[node.FullPath] = item;
+        (node.IsFile ? _treeItems : _folderItems)[node.FullPath] = item;
         foreach (var c in node.Children) item.Items.Add(ToItem(c));
         return item;
     }
@@ -299,12 +395,7 @@ public partial class MainWindow : Window
     {
         string text;
         Encoding encoding;
-        try
-        {
-            using var reader = new StreamReader(path, new UTF8Encoding(false), true);
-            text = reader.ReadToEnd();
-            encoding = reader.CurrentEncoding;
-        }
+        try { (text, encoding) = TextFile.Read(path); }
         catch (Exception ex)
         {
             Status.Text = $"No se pudo abrir {path}: {ex.Message}";
@@ -315,6 +406,7 @@ public partial class MainWindow : Window
         _sourceText = text;
         _currentFile = path;
         _dirty = false;
+        _externalChange = false;
         if (_editing)
         {
             SetEditorText(text);
@@ -338,8 +430,10 @@ public partial class MainWindow : Window
     {
         _loading = true;
         var doc = Markdown.Parse(text, Pipeline);
-        _renderer = new MarkdownRenderer(System.IO.Path.GetDirectoryName(path)!, _state.Dark, HandleLink);
-        Host.Child = _renderer.Render(doc);
+        MarkdownRenderer renderer = null!;
+        renderer = new MarkdownRenderer(System.IO.Path.GetDirectoryName(path)!, _state.Dark, HandleLink, change => KeepPosition(renderer, change));
+        _renderer = renderer;
+        Host.Child = renderer.Render(doc);
         _matches.Clear();
         _matchIndex = -1;
 
@@ -349,7 +443,8 @@ public partial class MainWindow : Window
         Dispatcher.UIThread.Post(() =>
         {
             Scroll.UpdateLayout();
-            if (anchor != null && _renderer.Headings.TryGetValue(anchor, out var h))
+            if (_renderer != renderer) return;
+            if (anchor != null && renderer.Headings.TryGetValue(anchor, out var h))
                 ScrollTo(YOf(h));
             else
                 RestoreLine(line, delta);
@@ -364,8 +459,9 @@ public partial class MainWindow : Window
         if (_currentFile == null) return;
         var rel = _project != null ? System.IO.Path.GetRelativePath(_project.Path, _currentFile) : _currentFile;
         Title = $"{(_dirty ? "● " : "")}{_project?.Name} — {rel} — MdViewer";
-        Status.Text = _dirty ? $"{rel} — cambios sin guardar" : _editing ? $"{rel} — editando" : rel;
+        Status.Text = _externalChange ? $"{rel} — cambios sin guardar; otro programa modificó el archivo en el disco" : _dirty ? $"{rel} — cambios sin guardar" : _editing ? $"{rel} — editando" : rel;
         SaveButton.IsEnabled = _dirty;
+        UpdatePdfButton();
     }
 
     // ---------- Edición ----------
@@ -453,7 +549,8 @@ public partial class MainWindow : Window
         _editing = false;
         _previewTimer.Stop();
         ApplyEditLayout();
-        ShowDocument(_sourceText, _currentFile!, line, delta, null);
+        if (_externalChange) LoadFile(_currentFile!, line, delta, null);
+        else ShowDocument(_sourceText, _currentFile!, line, delta, null);
     }
 
     void OnEditorChanged(object? sender, EventArgs e)
@@ -474,15 +571,27 @@ public partial class MainWindow : Window
         ShowDocument(Editor.Text, _currentFile, Editor.TextArea.Caret.Line - 1, 0, null);
     }
 
-    bool SaveFile()
+    async Task<bool> SaveFileAsync()
     {
         if (!_editing || _currentFile == null) return true;
         try
         {
+            var path = _currentFile;
             var text = Editor.Text;
-            File.WriteAllText(_currentFile, text, _encoding);
+            if (File.Exists(path))
+            {
+                var onDisk = TextFile.Read(path).Text;
+                if (onDisk != _sourceText && onDisk != text)
+                {
+                    var choice = await ConfirmDialog.ShowConflictAsync(this, System.IO.Path.GetFileName(path));
+                    if (choice == ConflictChoice.Reload) ReloadFromDisk();
+                    if (choice != ConflictChoice.Overwrite) return false;
+                }
+            }
+            _encoding = TextFile.Write(path, text, _encoding);
             _sourceText = text;
             _dirty = false;
+            _externalChange = false;
             UpdateTitle();
             return true;
         }
@@ -491,6 +600,33 @@ public partial class MainWindow : Window
             Status.Text = $"No se pudo guardar: {ex.Message}";
             return false;
         }
+    }
+
+    // Compara el archivo abierto con el disco: recarga si no hay cambios propios; si los hay, solo avisa.
+    void CheckCurrentFile()
+    {
+        if (_currentFile == null || _loading || !File.Exists(_currentFile)) return;
+        string text;
+        try { text = TextFile.Read(_currentFile).Text; }
+        catch { return; } // Todavía lo está escribiendo otro programa: habrá otro aviso al terminar.
+
+        if (text != _sourceText && !_dirty)
+        {
+            ReloadFromDisk();
+            return;
+        }
+        var changed = text != _sourceText;
+        if (changed == _externalChange) return;
+        _externalChange = changed;
+        UpdateTitle();
+    }
+
+    void ReloadFromDisk()
+    {
+        if (_currentFile == null) return;
+        var (line, delta) = _editing ? (Editor.TextArea.Caret.Line - 1, 0)
+            : _renderer != null ? CurrentPosition() : (0, 0);
+        LoadFile(_currentFile, line, delta, null);
     }
 
     // Devuelve true si se puede continuar; si hay cambios sin guardar pregunta y ejecuta la acción después.
@@ -504,7 +640,7 @@ public partial class MainWindow : Window
     async Task GuardAsync(Action action)
     {
         var choice = await ConfirmDialog.ShowAsync(this, System.IO.Path.GetFileName(_currentFile ?? ""));
-        if (choice == SaveChoice.Save && !SaveFile()) choice = SaveChoice.Cancel;
+        if (choice == SaveChoice.Save && !await SaveFileAsync()) choice = SaveChoice.Cancel;
         if (choice == SaveChoice.Cancel)
         {
             RestoreSelectionUi();
@@ -544,6 +680,11 @@ public partial class MainWindow : Window
     void RestoreLine(int line, double delta)
     {
         if (_renderer == null) return;
+        if (line == 0 && delta == 0)
+        {
+            ScrollTo(0);
+            return;
+        }
         var candidates = _renderer.Anchors.Where(a => a.Line == line).ToList();
         if (candidates.Count == 0)
             candidates = _renderer.Anchors.Where(a => a.Line <= line).GroupBy(a => a.Line).OrderByDescending(g => g.Key).FirstOrDefault()?.ToList() ?? new();
@@ -554,6 +695,20 @@ public partial class MainWindow : Window
         }
         var best = candidates.MaxBy(a => YOf(a.Control)).Control;
         ScrollTo(YOf(best) + delta + Host.Margin.Top);
+    }
+
+    // Diagramas e imágenes remotas terminan de cargar después de mostrar el documento y cambian su altura.
+    void KeepPosition(MarkdownRenderer renderer, Action change)
+    {
+        if (_renderer != renderer || _loading || !Scroll.IsVisible)
+        {
+            change();
+            return;
+        }
+        var (line, delta) = CurrentPosition();
+        change();
+        Scroll.UpdateLayout();
+        RestoreLine(line, delta);
     }
 
     HistoryEntry? CaptureEntry()
@@ -579,19 +734,18 @@ public partial class MainWindow : Window
                 bestLine = line;
             }
         }
-        return best == null ? (0, Scroll.Offset.Y) : (bestLine, offset - bestY);
+        return best == null ? (0, 0) : (bestLine, offset - bestY);
     }
 
     void SavePosition()
     {
         if (_project == null || _currentFile == null || _renderer == null || _loading || _dirty) return;
-                if (_editing && !_showPreview) return;
-                var (line, delta) = CurrentPosition();
+        if (_editing && !_showPreview) return;
+        var (line, delta) = CurrentPosition();
         _project.LastFile = _currentFile;
         _project.LastLine = line;
         _project.LastDelta = delta;
-        _state.Projects = _projects.ToList();
-        _state.LastProjectPath = _project.Path;
+        StoreProjects();
         StateStore.Save(_state);
     }
 
@@ -623,7 +777,7 @@ public partial class MainWindow : Window
 
         if (File.Exists(full))
         {
-            if (full.EndsWith(".md", StringComparison.OrdinalIgnoreCase) || full.EndsWith(".markdown", StringComparison.OrdinalIgnoreCase))
+            if (FileNode.IsMarkdown(full))
             {
                 if (SamePath(full, _currentFile) && frag != null && _renderer!.Headings.TryGetValue(frag, out var h))
                     ScrollTo(YOf(h));
@@ -639,6 +793,48 @@ public partial class MainWindow : Window
     {
         try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
         catch (Exception ex) { Status.Text = ex.Message; }
+    }
+
+    // ---------- Exportación ----------
+
+    void UpdatePdfButton() => PdfButton.IsEnabled = _currentFile != null && !_exporting;
+
+    async Task ExportPdfAsync()
+    {
+        if (_currentFile == null || _exporting) return;
+        var source = _currentFile;
+        // En edición se exporta lo que se ve, aunque no esté guardado.
+        var text = _editing ? Editor.Text : _sourceText;
+        var name = System.IO.Path.GetFileNameWithoutExtension(source);
+        var dir = System.IO.Path.GetDirectoryName(source)!;
+        _exporting = true;
+        UpdatePdfButton();
+        try
+        {
+            var target = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Exportar a PDF",
+                SuggestedFileName = name + ".pdf",
+                DefaultExtension = "pdf",
+                FileTypeChoices = [FilePickerFileTypes.Pdf],
+                SuggestedStartLocation = await StorageProvider.TryGetFolderFromPathAsync(dir)
+            });
+            if (target?.TryGetLocalPath() is not { } path) return;
+
+            Status.Text = "Exportando a PDF…";
+            var pdf = await PdfExporter.ExportAsync(Root, text, Pipeline, dir, name);
+            await File.WriteAllBytesAsync(path, pdf);
+            Status.Text = $"PDF exportado: {path}";
+        }
+        catch (Exception ex)
+        {
+            Status.Text = $"No se pudo exportar a PDF: {ex.Message}";
+        }
+        finally
+        {
+            _exporting = false;
+            UpdatePdfButton();
+        }
     }
 
     // ---------- Tema ----------
@@ -736,6 +932,12 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.E)
+        {
+            _ = ExportPdfAsync();
+            e.Handled = true;
+            return;
+        }
         if (e.KeyModifiers == KeyModifiers.Control && _currentFile != null && e.Key == Key.E)
         {
             ToggleEdit();
@@ -747,7 +949,7 @@ public partial class MainWindow : Window
             var action = e.Key switch { Key.B => "bold", Key.I => "italic", Key.K => "link", _ => null };
             if (e.Key == Key.S)
             {
-                SaveFile();
+                _ = SaveFileAsync();
                 e.Handled = true;
                 return;
             }

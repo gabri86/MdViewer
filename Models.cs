@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MdViewer;
 
@@ -9,6 +10,10 @@ public class Project
     public string? LastFile { get; set; }
     public int LastLine { get; set; }
     public double LastDelta { get; set; }
+
+    /// <summary>Carpeta de un archivo suelto abierto desde el sistema: no se guarda ni se recorren sus subcarpetas.</summary>
+    [JsonIgnore] public bool Temporary { get; set; }
+
     public override string ToString() => Name;
 }
 
@@ -24,7 +29,7 @@ public class AppState
 
 public static class StateStore
 {
-    static readonly string FilePath = System.IO.Path.Combine(
+    internal static string FilePath { get; set; } = System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MdViewer", "state.json");
 
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
@@ -60,21 +65,42 @@ public class FileNode
     public bool IsFile { get; init; }
     public List<FileNode> Children { get; } = new();
 
-    public static FileNode? Build(string dir, bool root = true)
+    public static bool IsMarkdown(string path) =>
+        path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".markdown", StringComparison.OrdinalIgnoreCase);
+
+    static bool IsIgnoredDirectory(string name) => name.StartsWith('.') || name is "node_modules" or "bin" or "obj";
+
+    /// <summary>Indica si alguna carpeta entre la raíz y el elemento está excluida del árbol.</summary>
+    public static bool IsIgnored(string root, string path)
+    {
+        var parent = System.IO.Path.GetDirectoryName(System.IO.Path.GetRelativePath(root, path)) ?? "";
+        return parent.Split('\\', '/').Any(IsIgnoredDirectory);
+    }
+
+    /// <summary>Todos los archivos del árbol, sin las carpetas.</summary>
+    public IEnumerable<string> Files() => IsFile ? [FullPath] : Children.SelectMany(c => c.Files());
+
+    /// <summary>Archivo a mostrar al abrir un proyecto: el README de la raíz o, si no hay, el primero.</summary>
+    public string? DefaultFile() =>
+        Children.FirstOrDefault(c => c.IsFile && c.Name.Equals("README.md", StringComparison.OrdinalIgnoreCase))?.FullPath
+        ?? Files().OrderBy(f => f, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+
+    public static FileNode Build(string dir, bool recursive = true) => BuildNode(dir, true, recursive)!;
+
+    static FileNode? BuildNode(string dir, bool root, bool recursive)
     {
         var node = new FileNode { Name = root ? System.IO.Path.GetFileName(dir.TrimEnd('\\', '/')) : System.IO.Path.GetFileName(dir), FullPath = dir };
         try
         {
-            foreach (var d in Directory.EnumerateDirectories(dir).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            foreach (var d in (recursive ? Directory.EnumerateDirectories(dir) : []).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
             {
                 var name = System.IO.Path.GetFileName(d);
-                if (name.StartsWith('.') || name is "node_modules" or "bin" or "obj") continue;
-                var child = Build(d, false);
+                if (IsIgnoredDirectory(name)) continue;
+                var child = BuildNode(d, false, true);
                 if (child != null) node.Children.Add(child);
             }
             foreach (var f in Directory.EnumerateFiles(dir)
-                         .Where(f => f.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ||
-                                     f.EndsWith(".markdown", StringComparison.OrdinalIgnoreCase))
+                         .Where(IsMarkdown)
                          .OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
                 node.Children.Add(new FileNode { Name = System.IO.Path.GetFileName(f), FullPath = f, IsFile = true });
         }

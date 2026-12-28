@@ -7,13 +7,15 @@ namespace MdViewer;
 
 public enum SaveChoice { Save, Discard, Cancel }
 
+public enum ConflictChoice { Overwrite, Reload, Cancel }
+
 public sealed class ConfirmDialog : Window
 {
-    SaveChoice _choice = SaveChoice.Cancel;
+    int _choice = -1;
 
-    ConfirmDialog(string fileName)
+    ConfirmDialog(string title, string message, params string[] options)
     {
-        Title = "Cambios sin guardar";
+        Title = title;
         Width = 440;
         SizeToContent = SizeToContent.Height;
         CanResize = false;
@@ -22,12 +24,23 @@ public sealed class ConfirmDialog : Window
         if (Application.Current!.TryGetResource("EditorBg", ActualThemeVariant, out var bg) && bg is IBrush b) Background = b;
         if (Application.Current.TryGetResource("Fg", ActualThemeVariant, out var fg) && fg is IBrush f) Foreground = f;
 
-        var save = new Button { Content = "Guardar" };
-        var discard = new Button { Content = "No guardar" };
-        var cancel = new Button { Content = "Cancelar" };
-        save.Click += (_, _) => Finish(SaveChoice.Save);
-        discard.Click += (_, _) => Finish(SaveChoice.Discard);
-        cancel.Click += (_, _) => Finish(SaveChoice.Cancel);
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        for (var i = 0; i < options.Length; i++)
+        {
+            var index = i;
+            var button = new Button { Content = options[i], IsCancel = i == options.Length - 1 };
+            button.Click += (_, _) =>
+            {
+                _choice = index;
+                Close();
+            };
+            buttons.Children.Add(button);
+        }
 
         Content = new StackPanel
         {
@@ -37,31 +50,30 @@ public sealed class ConfirmDialog : Window
             {
                 new TextBlock
                 {
-                    Text = $"¿Querés guardar los cambios de \"{fileName}\" antes de continuar?",
+                    Text = message,
                     TextWrapping = TextWrapping.Wrap,
                     FontSize = 14
                 },
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 8,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    Children = { save, discard, cancel }
-                }
+                buttons
             }
         };
     }
 
-    void Finish(SaveChoice choice)
-    {
-        _choice = choice;
-        Close();
-    }
-
     public static async Task<SaveChoice> ShowAsync(Window owner, string fileName)
     {
-        var dialog = new ConfirmDialog(fileName);
+        var dialog = new ConfirmDialog("Cambios sin guardar",
+            $"¿Querés guardar los cambios de \"{fileName}\" antes de continuar?",
+            "Guardar", "No guardar", "Cancelar");
         await dialog.ShowDialog(owner);
-        return dialog._choice;
+        return dialog._choice switch { 0 => SaveChoice.Save, 1 => SaveChoice.Discard, _ => SaveChoice.Cancel };
+    }
+
+    public static async Task<ConflictChoice> ShowConflictAsync(Window owner, string fileName)
+    {
+        var dialog = new ConfirmDialog("El archivo cambió en el disco",
+            $"Otro programa modificó \"{fileName}\" desde que lo abriste. Si sobrescribís, se pierden esos cambios; si recargás, se pierden los tuyos.",
+            "Sobrescribir", "Recargar", "Cancelar");
+        await dialog.ShowDialog(owner);
+        return dialog._choice switch { 0 => ConflictChoice.Overwrite, 1 => ConflictChoice.Reload, _ => ConflictChoice.Cancel };
     }
 }
